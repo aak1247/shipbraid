@@ -173,11 +173,31 @@ impl Engine {
             if existing.request_hash != input.request_hash {
                 return Err(DomainError::IdempotencyConflict);
             }
-            return Ok(SubmitOutcome {
-                request_id: existing.id,
-                reused: true,
-                attached_run_id: existing.current_run_id,
-            });
+            // A terminal request that never dispatched (withdrawn/expired with
+            // no run ownership) provably delivered nothing; keeping its key
+            // pinned would brick every future resubmission of the same
+            // deterministic intent. Release the key and accept the fresh
+            // request as the intent's successor (2026-12-11 user decision:
+            // the coordinator must not require ledger surgery to retry).
+            let superseded = matches!(existing.status, RequestStatus::Withdrawn | RequestStatus::Expired)
+                && existing.current_run_id.is_none()
+                && existing.satisfied_by_run.is_none();
+            if !superseded {
+                return Ok(SubmitOutcome {
+                    request_id: existing.id,
+                    reused: true,
+                    attached_run_id: existing.current_run_id,
+                });
+            }
+            emit(
+                state,
+                &lane.id,
+                None,
+                Some(existing.id),
+                now,
+                "idempotency_key_released",
+                "terminal undelivered request released its idempotency key to a fresh identical submission",
+            );
         }
         if state.requests.contains_key(&input.id) {
             return Err(DomainError::DuplicateId);
