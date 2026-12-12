@@ -189,11 +189,21 @@ impl Engine {
                     attached_run_id: existing.current_run_id,
                 });
             }
+            // The (principal, lane, idempotency_key) UNIQUE index still owns
+            // the key, so the retired request renames its key to free it for
+            // the fresh identical submission. The retired row remains for
+            // audit.
+            let retired_id = existing.id;
+            let retired_key = existing.idempotency_key.clone();
+            if let Some(retired) = state.requests.get_mut(&retired_id) {
+                retired.idempotency_key =
+                    format!("{retired_key}#released-{}", retired_id.simple());
+            }
             emit(
                 state,
                 &lane.id,
                 None,
-                Some(existing.id),
+                Some(retired_id),
                 now,
                 "idempotency_key_released",
                 "terminal undelivered request released its idempotency key to a fresh identical submission",
